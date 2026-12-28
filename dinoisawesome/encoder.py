@@ -17,6 +17,8 @@ import torch.nn.functional as F
 from PIL import Image
 from torchvision import transforms
 
+from .hub_code import DINOV3_COMMIT, DINOV3_REPO, dinov3_code_dir
+
 _IMAGENET_MEAN = (0.485, 0.456, 0.406)
 _IMAGENET_STD = (0.229, 0.224, 0.225)
 
@@ -31,7 +33,7 @@ _PATCH_SIZES: dict[str, int] = {"v2": 14, "v3": 16}
 
 _HUB_REPOS: dict[str, str] = {
     "v2": "facebookresearch/dinov2",
-    "v3": "facebookresearch/dinov3",
+    "v3": f"{DINOV3_REPO}:{DINOV3_COMMIT}",
 }
 
 _MODEL_NAMES: dict[tuple[str, str], str] = {
@@ -74,6 +76,19 @@ def _find_weights_file(weights_dir: Path, model_name: str) -> Path:
             + ", ".join(p.name for p in matches)
         )
     return matches[0]
+
+
+def _load_from_hub(version: str, model_name: str, weights_dir: Path | None, **kwargs: Any) -> Any:
+    """``torch.hub.load`` for a DINO backbone, from the DINOv3 code in *weights_dir* if present."""
+    if version == "v3" and weights_dir is not None:
+        code_dir = dinov3_code_dir(weights_dir)
+        if (code_dir / "hubconf.py").is_file():
+            _log.info("Loading DINOv3 code from %s", code_dir)
+            return torch.hub.load(str(code_dir), model_name, source="local", **kwargs)
+    # skip_validation: the check only knows branch and tag heads, so it rejects a pinned commit.
+    return torch.hub.load(
+        _HUB_REPOS[version], model_name, skip_validation=version == "v3", **kwargs
+    )
 
 
 @dataclass
@@ -140,6 +155,9 @@ class DinoEncoder(nn.Module):  # type: ignore[misc]  # torch's Module stubs reso
                      When set, the architecture is still fetched from torch hub
                      (code only, no large download) and the weights are loaded from
                      this directory instead.  If ``None``, torch hub downloads both.
+                     The DINOv3 code is pinned to one commit; a copy of it in this
+                     directory (see ``hub_code.fetch_dinov3_code``) is used without any
+                     network access.
         max_batch_size: Maximum images per forward pass. `forward()` splits any larger
                      input list/tensor into chunks of at most this size and concatenates
                      the results, so callers can pass an arbitrarily long list without
@@ -266,7 +284,7 @@ class DinoEncoder(nn.Module):  # type: ignore[misc]  # torch's Module stubs reso
             weights_path = _find_weights_file(Path(weights_dir), model_name)
             self.weights_signature = f"{weights_path}:{weights_path.stat().st_mtime_ns}"
             _log.info("Loading %s architecture from hub (no pretrained weights)", model_name)
-            backbone = torch.hub.load(_HUB_REPOS[version], model_name, pretrained=False)
+            backbone = _load_from_hub(version, model_name, Path(weights_dir), pretrained=False)
             _log.info("Loading weights from %s", weights_path)
             state = torch.load(weights_path, map_location="cpu", weights_only=True)
             # some checkpoints nest the state dict under a "model" key
@@ -278,7 +296,7 @@ class DinoEncoder(nn.Module):  # type: ignore[misc]  # torch's Module stubs reso
                 state = state["model"]
             backbone.load_state_dict(state)
         else:
-            backbone = torch.hub.load(_HUB_REPOS[version], model_name)
+            backbone = _load_from_hub(version, model_name, None)
             self.weights_signature = f"hub:{model_name}"
         backbone.eval()
         if self.model_dtype is not None:

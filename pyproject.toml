@@ -26,6 +26,9 @@ dependencies = [
     "PyYAML>=6.0",
 ]
 
+[project.scripts]
+dinov3-code = "dinoisawesome.hub_code:main"
+
 [project.optional-dependencies]
 # Minimal install for consumers that only need DinoEncoder (e.g. tep_ai) — no
 # experiment tooling (galleries, annotation app, caching) or its pandas/flask/etc deps.
